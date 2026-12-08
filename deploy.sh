@@ -2,10 +2,12 @@
 # =============================================================================
 #  Venosan Remote Runner — deploy em um comando
 #
-#  ./deploy.sh                     instala dependências (Docker etc.) e sobe em http://SERVIDOR:8080
-#  ./deploy.sh --https DOMINIO     idem, atrás do Caddy com HTTPS automático
-#  ./deploy.sh install-deps        só instala/valida as dependências do servidor
-#  ./deploy.sh status|logs|stop|restart|update|credentials|reset-password|backup
+#  ./deploy.sh                          instala dependências e sobe em HTTPS (CA interna do servidor)
+#  ./deploy.sh --domain FQDN [--email E] HTTPS com Let's Encrypt (DNS público + portas 80/443)
+#  ./deploy.sh --cert CRT --key KEY     HTTPS com certificado próprio/corporativo
+#  ./deploy.sh --hostnames "a,b"        nomes/IPs extras no certificado interno
+#  ./deploy.sh ca                       exporta a CA interna para instalar nos desktops
+#  ./deploy.sh install-deps|status|logs|stop|restart|update|credentials|reset-password|backup
 #
 #  Variáveis opcionais: SKIP_FIREWALL=1  SKIP_DEPS=1  DRY_RUN=1 (mostra sem executar)
 # =============================================================================
@@ -275,13 +277,169 @@ ensure_env() {
   fi
   if [ "$(env_get RUNNER_ADMIN_PASSWORD)" = "__GERAR__" ]; then env_set RUNNER_ADMIN_PASSWORD "$(rand 20)"; NEW_CREDS=1; fi
   if [ "$(env_get RUNNER_SECRET_KEY)" = "__GERAR__" ]; then env_set RUNNER_SECRET_KEY "$(rand 64)"; fi
+  # .env de versões anteriores: acrescenta as chaves de HTTPS
+  env_default RUNNER_TLS_MODE internal
+  env_default RUNNER_DOMAIN ""
+  env_default RUNNER_ACME_EMAIL ""
+  env_default RUNNER_HOSTNAMES ""
+  env_default RUNNER_HTTP_PORT 80
+  env_default RUNNER_HTTPS_PORT 443
+  env_set RUNNER_COOKIE_SECURE true
+  chmod 600 .env
   return 0
 }
+env_default() { grep -qE "^$1=" .env || echo "$1=$2" >>.env; }
 
-compose() {
-  local profiles=()
-  [ -n "$(env_get RUNNER_DOMAIN)" ] && profiles=(--profile https)
-  "${COMPOSE[@]}" "${profiles[@]}" "$@"
+compose() { "${COMPOSE[@]}" "$@"; }
+
+# ============================================================== HTTPS
+is_ip() { [[ $1 =~ ^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$ ]]; }
+
+# IPs e nomes do servidor (ignora interfaces do Docker)
+detect_names() {
+  local names=() n
+  if has ip; then
+    while read -r n; do names+=("$n"); done < <(ip -4 -o addr show scope global 2>/dev/null \
+      | awk '$2 !~ /^(docker|br-|veth|virbr|cni|flannel|cali|tun)/ {split($4,a,"/"); print a[1]}')
+  else
+    for n in $(hostname -I 2>/dev/null); do is_ip "$n" && [[ $n != 172.17.* ]] && names+=("$n"); done
+  fi
+  n=$(hostname -f 2>/dev/null || true); [ -n "$n" ] && names+=("$n")
+  n=$(hostname -s 2>/dev/null || hostname 2>/dev/null || true); [ -n "$n" ] && names+=("$n")
+  names+=(localhost 127.0.0.1)
+  printf '%s\n' "${names[@]}"
+}
+
+# Lista final de nomes do certificado, sem repetição, preservando a ordem
+tls_names() {
+  local extra mode dom
+  mode=$(env_get RUNNER_TLS_MODE); dom=$(env_get RUNNER_DOMAIN)
+  extra=$(env_get RUNNER_HOSTNAMES | tr ',; ' '\n\n\n')
+  case "$mode" in
+    acme)   printf '%s\n' "$dom" ;;
+    custom) # nomes do próprio certificado (SAN); sem SAN, cai no domínio/nomes detectados
+            if [ -s deploy/certs/cert.pem ] && has openssl; then
+              openssl x509 -in deploy/certs/cert.pem -noout -ext subjectAltName 2>/dev/null \
+                | tr ',' '\n' | sed -n 's/^ *\(DNS\|IP Address\)://p' | awk 'NF && !seen[$0]++'
+            fi | grep . || { [ -n "$dom" ] && echo "$dom"; echo "$extra"; detect_names; } | awk 'NF && !seen[$0]++' ;;
+    *)      { [ -n "$dom" ] && echo "$dom"; echo "$extra"; detect_names; } | awk 'NF && !seen[$0]++' ;;
+  esac
+}
+
+write_caddyfile() {
+  local mode dom email hport names=() n sites="" tls_line="" hsts primary redir
+  mode=$(env_get RUNNER_TLS_MODE); dom=$(env_get RUNNER_DOMAIN); email=$(env_get RUNNER_ACME_EMAIL)
+  hport=$(env_get RUNNER_HTTPS_PORT); hport=${hport:-443}
+  while read -r n; do names+=("$n"); done < <(tls_names)
+  [ ${#names[@]} -gt 0 ] || die "Nenhum nome/IP para o certificado. Informe --hostnames ou --domain."
+  # clientes que acessam por IP não enviam SNI: o padrão é o primeiro IP do servidor
+  primary=${names[0]}
+  for n in "${names[@]}"; do
+    if is_ip "$n" && [ "$n" != 127.0.0.1 ]; then primary=$n; break; fi
+  done
+  for n in "${names[@]}"; do sites+="https://$n, "; done
+  sites=${sites%, }
+  case "$mode" in
+    acme)     [ -n "$dom" ] || die "Modo acme exige --domain."
+              tls_line=${email:+"tls $email"}
+              hsts='Strict-Transport-Security "max-age=31536000"' ;;
+    custom)   [ -s deploy/certs/cert.pem ] && [ -s deploy/certs/key.pem ] || [ "$DRY_RUN" = 1 ] \
+                || die "Certificado não encontrado em deploy/certs/ — use ./deploy.sh --cert ARQ --key ARQ"
+              tls_line="tls /certs/cert.pem /certs/key.pem"
+              hsts='Strict-Transport-Security "max-age=31536000"' ;;
+    internal) tls_line="tls internal"
+              hsts='' ;;   # sem HSTS até a CA estar distribuída (permite o aviso no 1º acesso)
+    *)        die "RUNNER_TLS_MODE inválido: $mode (use internal, acme ou custom)" ;;
+  esac
+  if [ "$hport" = 443 ]; then redir='https://{host}{uri}'; else redir="https://{host}:$hport{uri}"; fi
+
+  mkdir -p deploy/certs
+  # remove linhas só com espaços e compacta linhas em branco repetidas
+  sed '/^[[:space:]]\+$/d' <<CADDY | cat -s > deploy/Caddyfile
+# Gerado pelo deploy.sh em $(date '+%Y-%m-%d %H:%M') — não edite; altere o .env e rode ./deploy.sh
+{
+	admin off
+	auto_https disable_redirects
+	default_sni $primary
+	servers {
+		protocols h1 h2
+	}
+$( [ "$mode" = internal ] && printf '\tskip_install_trust\n\tpki {\n\t\tca local {\n\t\t\tname "Venosan Remote Runner CA"\n\t\t}\n\t}\n' )
+$( [ "$mode" = acme ] && [ -n "$email" ] && printf '\temail %s\n' "$email" )
+}
+
+(runner) {
+	encode zstd gzip
+	header {
+		-Server
+		${hsts}
+	}
+	reverse_proxy runner:8080
+	log {
+		output stdout
+		format console
+	}
+}
+
+# HTTP só redireciona para HTTPS
+http:// {
+	redir $redir permanent
+}
+
+$sites {
+	${tls_line}
+	import runner
+}
+CADDY
+  ok "Caddyfile gerado — modo TLS: ${BLD}$mode${RST} · nomes: ${names[*]}"
+}
+
+install_custom_cert() {   # install_custom_cert CRT KEY
+  local crt=$1 key=$2
+  [ -r "$crt" ] || die "Certificado não encontrado: $crt"
+  [ -r "$key" ] || die "Chave não encontrada: $key"
+  if has openssl && [ "$DRY_RUN" != 1 ]; then
+    openssl x509 -in "$crt" -noout >/dev/null 2>&1 || die "$crt não é um certificado PEM válido."
+    local a b
+    a=$(openssl x509 -in "$crt" -noout -pubkey | openssl sha256)
+    b=$(openssl pkey -in "$key" -pubout 2>/dev/null | openssl sha256)
+    [ "$a" = "$b" ] || die "A chave privada não corresponde ao certificado."
+    openssl x509 -in "$crt" -noout -checkend 0 >/dev/null || die "O certificado está vencido."
+    info "Certificado: $(openssl x509 -in "$crt" -noout -subject | sed 's/^subject=//') · vence em $(openssl x509 -in "$crt" -noout -enddate | cut -d= -f2)"
+  fi
+  # o Caddy roda como root sem CAP_DAC_OVERRIDE: arquivos precisam ser do root
+  root install -d -m 0755 deploy/certs
+  root install -m 0644 -o 0 -g 0 "$crt" deploy/certs/cert.pem
+  root install -m 0600 -o 0 -g 0 "$key" deploy/certs/key.pem
+  ok "Certificado próprio instalado em deploy/certs/."
+}
+
+export_ca() {
+  local out=venosan-runner-ca.crt
+  if [ "$(env_get RUNNER_TLS_MODE)" != internal ]; then
+    warn "O modo TLS atual é '$(env_get RUNNER_TLS_MODE)': não há CA interna para exportar."; return 0
+  fi
+  [ "$DRY_RUN" = 1 ] && { echo "  + docker compose cp caddy:/data/caddy/pki/authorities/local/root.crt $out"; return 0; }
+  for _ in $(seq 1 15); do
+    compose cp caddy:/data/caddy/pki/authorities/local/root.crt "$out" >/dev/null 2>&1 && break
+    sleep 2
+  done
+  [ -s "$out" ] || { warn "A CA ainda não foi gerada (o proxy está no ar?). Rode ./deploy.sh ca em instantes."; return 0; }
+  chmod 644 "$out"
+  echo
+  echo "  ${BLD}CA interna exportada:${RST} $(pwd)/$out"
+  has openssl && echo "  SHA-256: $(openssl x509 -in "$out" -noout -fingerprint -sha256 | cut -d= -f2)"
+  cat <<TXT
+
+  Para os navegadores confiarem no certificado, instale essa CA como raiz confiável:
+    • Domínio (GPO): Configuração do Computador › Políticas › Configurações do Windows ›
+      Configurações de Segurança › Políticas de Chave Pública › Autoridades de Certificação Raiz Confiáveis › Importar
+    • Máquina avulsa (PowerShell admin):  certutil -addstore -f Root venosan-runner-ca.crt
+    • Linux: cp $out /usr/local/share/ca-certificates/ && update-ca-certificates
+    • macOS: sudo security add-trusted-cert -d -r trustRoot -k /Library/Keychains/System.keychain $out
+
+  Confira a impressão digital SHA-256 acima antes de distribuir.
+TXT
 }
 
 wait_healthy() {
@@ -298,53 +456,103 @@ wait_healthy() {
   die "O container não ficou saudável. Veja os logs acima (./deploy.sh logs)."
 }
 
+wait_https() {
+  [ "$DRY_RUN" = 1 ] && return 0
+  local name port
+  name=$(tls_names | head -1); port=$(env_get RUNNER_HTTPS_PORT); port=${port:-443}
+  info "Verificando HTTPS em https://$name:$port …"
+  for _ in $(seq 1 45); do
+    if curl -fsk --max-time 5 --resolve "$name:$port:127.0.0.1" "https://$name:$port/api/health" >/dev/null 2>&1; then
+      ok "HTTPS respondendo."
+      return 0
+    fi
+    sleep 2
+  done
+  "${DOCKER[@]}" logs --tail 30 venosan-runner-proxy || true
+  warn "O HTTPS ainda não respondeu. Em modo acme, confira o DNS e as portas 80/443 (./deploy.sh logs)."
+}
+
 show_access() {
-  local dom port ip
-  dom=$(env_get RUNNER_DOMAIN); port=$(env_get RUNNER_PORT); port=${port:-8080}
-  ip=$(hostname -I 2>/dev/null | awk '{print $1}'); ip=${ip:-localhost}
+  local mode port suffix n first=1
+  mode=$(env_get RUNNER_TLS_MODE); port=$(env_get RUNNER_HTTPS_PORT); port=${port:-443}
+  [ "$port" = 443 ] && suffix="" || suffix=":$port"
   echo
-  echo "  ${BLD}Acesso${RST}"
-  if [ -n "$dom" ]; then echo "    URL ......: ${BLD}https://$dom${RST}"
-  else echo "    URL ......: ${BLD}http://$ip:$port${RST}"; fi
+  echo "  ${BLD}Acesso (HTTPS · modo $mode)${RST}"
+  while read -r n; do
+    case "$n" in localhost|127.0.0.1) continue ;; esac
+    if [ $first = 1 ]; then echo "    URL ......: ${BLD}https://$n$suffix${RST}"; first=0
+    else echo "                https://$n$suffix"; fi
+  done < <(tls_names)
   echo "    Usuário ..: ${BLD}$(env_get RUNNER_ADMIN_USER)${RST}"
   echo "    Senha ....: ${BLD}$(env_get RUNNER_ADMIN_PASSWORD)${RST}"
   echo
   echo "  ${DIM}Credenciais guardadas em $(pwd)/.env  ·  ./deploy.sh credentials para ver de novo${RST}"
-  if [ -z "$dom" ]; then warn "Sem HTTPS: use apenas em rede interna/VPN ou rode ./deploy.sh --https SEU.DOMINIO"; fi
+  if [ "$mode" = internal ]; then
+    warn "Certificado emitido pela CA interna do servidor: os navegadores avisarão até a CA ser instalada."
+    echo "    ${DIM}Exporte e distribua com: ./deploy.sh ca   (ou use --domain / --cert para um certificado público/corporativo)${RST}"
+  fi
   echo
 }
 
 # ============================================================== comandos
 cmd_up() {
-  banner; need_docker; ensure_env
-  if [ "${1:-}" = "--https" ]; then
-    [ -n "${2:-}" ] || die "Informe o domínio: ./deploy.sh --https runner.venosan.com.br"
-    env_set RUNNER_DOMAIN "$2"; env_set RUNNER_COOKIE_SECURE true; env_set RUNNER_BIND 127.0.0.1
-    ok "HTTPS habilitado para $2 (porta 8080 restrita a localhost)."
+  local crt="" key=""
+  banner
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      up) ;;
+      --https|--domain) [ -n "${2:-}" ] || die "Informe o domínio: $1 runner.venosan.com.br"; DOM_ARG=$2; shift ;;
+      --email)          EMAIL_ARG=${2:-}; shift ;;
+      --cert)           crt=${2:-}; shift ;;
+      --key)            key=${2:-}; shift ;;
+      --hostnames)      HOSTS_ARG=${2:-}; shift ;;
+      --self-signed|--internal) MODE_ARG=internal ;;
+      *) die "Opção desconhecida: $1 (use --help)" ;;
+    esac
+    shift
+  done
+  [ -n "$crt" ] && [ -z "$key" ] && die "--cert exige --key."
+  [ -n "$key" ] && [ -z "$crt" ] && die "--key exige --cert."
+
+  need_docker; ensure_env
+  [ -n "${HOSTS_ARG:-}" ] && env_set RUNNER_HOSTNAMES "$HOSTS_ARG"
+  [ -n "${EMAIL_ARG:-}" ] && env_set RUNNER_ACME_EMAIL "$EMAIL_ARG"
+  if [ -n "$crt" ]; then
+    install_custom_cert "$crt" "$key"; env_set RUNNER_TLS_MODE custom
+    [ -n "${DOM_ARG:-}" ] && env_set RUNNER_DOMAIN "$DOM_ARG"
+  elif [ -n "${DOM_ARG:-}" ]; then
+    env_set RUNNER_DOMAIN "$DOM_ARG"; env_set RUNNER_TLS_MODE acme
+  elif [ -n "${MODE_ARG:-}" ]; then
+    env_set RUNNER_TLS_MODE "$MODE_ARG"
   fi
-  if [ -n "$(env_get RUNNER_DOMAIN)" ]; then open_firewall 80 443
-  else local p; p=$(env_get RUNNER_PORT); open_firewall "${p:-8080}"; fi
+
+  write_caddyfile
+  open_firewall "$(env_get RUNNER_HTTP_PORT)" "$(env_get RUNNER_HTTPS_PORT)"
   info "Construindo a imagem (primeira vez leva alguns minutos)…"
   compose build --pull
   info "Subindo os containers…"
   compose up -d --remove-orphans
   wait_healthy
+  wait_https
   if [ "${NEW_CREDS:-0}" = 1 ]; then ok "Credenciais de acesso geradas:"; fi
   show_access
+  if [ "$(env_get RUNNER_TLS_MODE)" = internal ] && [ ! -s venosan-runner-ca.crt ]; then export_ca; fi
 }
 
 case "${1:-up}" in
-  up|--https)          cmd_up "$@" ;;
+  -h|--help|help)      sed -n '3,12p' "$0" | sed 's/^# \{0,1\}//' ;;
+  up|--*)              cmd_up "$@" ;;
   install-deps|deps)   banner; ensure_deps; ok "Dependências prontas." ;;
+  ca)                  need_docker; ensure_env; export_ca ;;
   status)              need_docker; compose ps ;;
   logs)                need_docker; compose logs -f --tail 200 ;;
-  stop|down)           need_docker; compose down; ok "Parado (dados preservados no volume venosan-runner-data)." ;;
-  restart)             need_docker; compose restart; wait_healthy ;;
-  update)              need_docker; if [ -d .git ]; then git pull --ff-only; fi; cmd_up ;;
+  stop|down)           need_docker; compose down; ok "Parado (dados e certificados preservados nos volumes)." ;;
+  restart)             need_docker; compose restart; wait_healthy; wait_https ;;
+  update)              need_docker; if [ -d .git ]; then git pull --ff-only; fi; shift; cmd_up "$@" ;;
   credentials|creds)   ensure_env; show_access ;;
   reset-password)      need_docker; ensure_env; env_set RUNNER_ADMIN_PASSWORD "$(rand 20)"; compose up -d --force-recreate runner; wait_healthy; ok "Senha redefinida."; show_access ;;
   backup)              need_docker; f="backup-runner-$(date +%Y%m%d-%H%M).tar.gz"
-                       "${DOCKER[@]}" run --rm -v venosan-runner-data:/data:ro -v "$(pwd)":/out alpine tar czf "/out/$f" -C /data . && ok "Backup salvo em $f" ;;
-  -h|--help|help)      sed -n '3,10p' "$0" | sed 's/^# \{0,1\}//' ;;
+                       "${DOCKER[@]}" run --rm -v venosan-runner-data:/data:ro -v venosan-runner-caddy-data:/caddy:ro -v "$(pwd)":/out alpine \
+                         tar czf "/out/$f" -C / data caddy && chmod 600 "$f" && ok "Backup (dados + certificados/CA) salvo em $f" ;;
   *)                   die "Comando desconhecido: $1 (use --help)" ;;
 esac

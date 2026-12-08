@@ -2,3 +2,12 @@ __pycache__/
 data/
 .env
 *.db*
+
+# gerados pelo deploy.sh
+deploy/Caddyfile
+deploy/certs/*
+!deploy/certs/.gitkeep
+*.crt
+*.pem
+*.key
+backup-runner-*.tar.gz

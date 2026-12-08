@@ -9,7 +9,40 @@ from fastapi import HTTPException, Request, WebSocket
 
 from . import config
 
-COOKIE_NAME = "vr_session"
+# Com HTTPS o cookie usa o prefixo __Host- (exige Secure, Path=/ e nenhum Domain)
+COOKIE_NAME = "__Host-vr_session" if config.COOKIE_SECURE else "vr_session"
+
+# ---------------------------------------------------------------- força bruta
+_MAX_FAILS = 5          # tentativas erradas…
+_WINDOW = 600           # …em 10 minutos
+_LOCK = 900             # bloqueiam por 15 minutos
+_fails: dict[str, list[float]] = {}
+_locked: dict[str, float] = {}
+
+
+def login_blocked(key: str) -> int:
+    """Segundos restantes de bloqueio para a chave (IP), ou 0."""
+    until = _locked.get(key, 0)
+    left = int(until - time.time())
+    if left <= 0:
+        _locked.pop(key, None)
+        return 0
+    return left
+
+
+def register_failure(key: str) -> None:
+    now = time.time()
+    hist = [t for t in _fails.get(key, []) if now - t < _WINDOW] + [now]
+    _fails[key] = hist
+    if len(hist) >= _MAX_FAILS:
+        _locked[key] = now + _LOCK
+        _fails.pop(key, None)
+    if len(_fails) > 10000:  # evita crescer sem limite
+        _fails.clear()
+
+
+def register_success(key: str) -> None:
+    _fails.pop(key, None)
 
 
 def _sign(payload: str) -> str:

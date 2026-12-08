@@ -37,12 +37,26 @@ app = FastAPI(title=config.APP_NAME, version=config.APP_VERSION, lifespan=lifesp
               docs_url=None, redoc_url=None)
 
 
+# Tudo é servido pela própria origem; estilos inline são usados pela interface.
+CSP = ("default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; "
+       "img-src 'self' data:; font-src 'self'; connect-src 'self'; "
+       "object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'")
+
+
 @app.middleware("http")
 async def security_headers(request: Request, call_next):
     resp = await call_next(request)
-    resp.headers["X-Content-Type-Options"] = "nosniff"
-    resp.headers["X-Frame-Options"] = "DENY"
-    resp.headers["Referrer-Policy"] = "same-origin"
+    h = resp.headers
+    h["X-Content-Type-Options"] = "nosniff"
+    h["X-Frame-Options"] = "DENY"
+    h["Referrer-Policy"] = "same-origin"
+    h["Permissions-Policy"] = "camera=(), microphone=(), geolocation=(), payment=(), usb=()"
+    h["Cross-Origin-Opener-Policy"] = "same-origin"
+    h["Content-Security-Policy"] = CSP
+    if config.COOKIE_SECURE:
+        h["Strict-Transport-Security"] = "max-age=31536000"
+    if request.url.path.startswith("/api/"):
+        h["Cache-Control"] = "no-store"
     return resp
 
 
@@ -53,18 +67,27 @@ class LoginIn(BaseModel):
 
 
 @app.post("/api/login")
-async def login(body: LoginIn, response: Response):
+async def login(body: LoginIn, request: Request, response: Response):
+    ip = request.client.host if request.client else "?"
+    left = auth.login_blocked(ip)
+    if left:
+        raise HTTPException(429, f"Muitas tentativas. Tente novamente em {left // 60 + 1} min.")
     await asyncio.sleep(0.3)  # atenua força bruta
     if not auth.check_credentials(body.username, body.password):
+        auth.register_failure(ip)
+        log.warning("login falhou: usuário=%r ip=%s", body.username[:64], ip)
         raise HTTPException(401, "Usuário ou senha inválidos")
-    response.set_cookie(auth.COOKIE_NAME, auth.issue_token(body.username), httponly=True,
+    auth.register_success(ip)
+    log.info("login: usuário=%s ip=%s", body.username, ip)
+    response.set_cookie(auth.COOKIE_NAME, auth.issue_token(body.username), httponly=True, path="/",
                         samesite="strict", secure=config.COOKIE_SECURE, max_age=config.SESSION_HOURS * 3600)
     return {"user": body.username}
 
 
 @app.post("/api/logout")
 async def logout(response: Response):
-    response.delete_cookie(auth.COOKIE_NAME)
+    response.delete_cookie(auth.COOKIE_NAME, path="/", httponly=True, samesite="strict",
+                           secure=config.COOKIE_SECURE)
     return {"ok": True}
 
 

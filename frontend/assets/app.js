@@ -3,7 +3,8 @@
 "use strict";
 
 // ------------------------------------------------------------------ constantes
-const LOGO_URL = "https://www.venosan.com.br/assets/images/logo-venosan-meias-compressivas.svg";
+// Logo oficial opcional: coloque o arquivo em frontend/assets/brand/logo.svg (servido localmente, compatível com a CSP)
+const LOGO_URL = "/assets/brand/logo.svg";
 const C = { red: "#E50019", red7: "#B80014", navy: "#171A27", green: "#6FAB72", green7: "#3F7F48", sage: "#97BE8E",
             sand: "#EDD29E", amber: "#D9922B", slate: "#7A8494", gray: "#B2B8C0", line: "#EFEFEC", blue: "#3949AB" };
 const ST = {
@@ -72,7 +73,7 @@ function renderBrands() {
     const light = el.dataset.brand === "light";
     const word = `<div class="wordmark">VENOSAN<small>REMOTE RUNNER · TI</small></div>`;
     if (light) { el.innerHTML = word; return; }
-    el.innerHTML = `<img src="${LOGO_URL}" alt="Venosan" referrerpolicy="no-referrer"><div class="brand-tag">Remote Runner · TI</div>`;
+    el.innerHTML = `<img src="${LOGO_URL}" alt="Venosan"><div class="brand-tag">Remote Runner · TI</div>`;
     el.querySelector("img").onerror = () => { el.innerHTML = word; };
   });
 }

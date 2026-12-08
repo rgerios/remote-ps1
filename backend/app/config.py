@@ -9,7 +9,7 @@ def _env(name: str, default: str = "") -> str:
     return os.environ.get(name, default).strip()
 
 APP_NAME = "Venosan Remote Runner"
-APP_VERSION = "2.1.0"
+APP_VERSION = "2.2.0"
 
 DATA_DIR = Path(_env("RUNNER_DATA_DIR", str(BASE_DIR / "data")))
 DATA_DIR.mkdir(parents=True, exist_ok=True)
