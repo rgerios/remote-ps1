@@ -55,20 +55,21 @@
 
 ## 🚀 Início rápido
 
-**Pré-requisitos:** Linux com Docker Engine 24+ e o plugin Docker Compose v2.
+**Pré-requisitos:** um servidor Linux com acesso root (ou `sudo`) e saída para a internet. **Não é preciso instalar nada antes** — nem Docker.
 
 ```bash
-git clone git@github.com:rgerios/remote-ps1.git
+git clone https://github.com/rgerios/remote-ps1.git
 cd remote-ps1
 ./deploy.sh
 ```
 
 No primeiro deploy, o script:
 
-1. confere Docker e Compose;
-2. cria o `.env` (permissão `600`) com **usuário `admin`, senha aleatória de 20 caracteres** e chave de sessão de 64 caracteres;
-3. constrói a imagem (Python 3.12 + PowerShell 7.4 + PSScriptAnalyzer + ShellCheck) e sobe o container;
-4. aguarda o healthcheck e mostra **URL, usuário e senha**.
+1. **identifica a distribuição** e instala o que faltar: `curl`, `git`, `openssl`, certificados, **Docker Engine**, **Docker Compose v2** e **Buildx** (repositório oficial da Docker);
+2. habilita e inicia o serviço Docker, adiciona o usuário ao grupo `docker` e, se houver `firewalld` ou `ufw` ativo, libera a porta do serviço;
+3. cria o `.env` (permissão `600`) com **usuário `admin`, senha aleatória de 20 caracteres** e chave de sessão de 64 caracteres;
+4. constrói a imagem (Python 3.12 + PowerShell 7.4 + PSScriptAnalyzer + ShellCheck) e sobe o container;
+5. aguarda o healthcheck e mostra **URL, usuário e senha**.
 
 ```text
   Acesso
@@ -76,6 +77,24 @@ No primeiro deploy, o script:
     Usuário ..: admin
     Senha ....: YkQ70gqM2txwc3tIAABt
 ```
+
+#### Sistemas suportados
+
+| Família | Distribuições | Origem do Docker |
+|---|---|---|
+| Debian | Ubuntu, Debian, Linux Mint, Pop!_OS, Raspberry Pi OS | repositório oficial `download.docker.com` |
+| Red Hat | RHEL, Rocky, AlmaLinux, CentOS Stream, Oracle Linux, Fedora | repositório oficial `download.docker.com` |
+| Amazon | Amazon Linux 2 / 2023 | pacote da distro + Compose/Buildx do GitHub |
+| Outros | openSUSE/SLES, Arch, Alpine | pacotes da distro |
+| Demais | — | instalador oficial `get.docker.com` |
+
+Se o Docker já estiver instalado, ele é mantido; só o que faltar (Compose, Buildx) é adicionado. Em RHEL e derivados, a instalação substitui `podman-docker`/`runc` da distribuição pelos pacotes oficiais. Com SELinux em modo *Enforcing*, os volumes já são montados com rótulo `:z`.
+
+| Variável | Efeito |
+|---|---|
+| `DRY_RUN=1 ./deploy.sh` | Mostra os comandos de instalação sem executar |
+| `SKIP_DEPS=1` | Não instala dependências (servidor já preparado) |
+| `SKIP_FIREWALL=1` | Não mexe no `firewalld`/`ufw` |
 
 ### Com HTTPS (recomendado fora da rede interna)
 
@@ -91,7 +110,8 @@ O Caddy obtém o certificado Let's Encrypt, o cookie de sessão passa a ser `Sec
 
 | Comando | O que faz |
 |---|---|
-| `./deploy.sh` | Instala ou atualiza e sobe tudo |
+| `./deploy.sh` | Instala dependências, constrói e sobe tudo |
+| `./deploy.sh install-deps` | Só prepara o servidor (Docker, Compose, utilitários) |
 | `./deploy.sh --https DOMINIO` | Sobe com proxy HTTPS (Caddy) |
 | `./deploy.sh credentials` | Mostra URL, usuário e senha |
 | `./deploy.sh reset-password` | Gera nova senha de admin e reinicia |
@@ -229,7 +249,7 @@ Coloque o arquivo em `templates/powershell/<categoria>/` ou `templates/shell/<ca
 **Checklist de produção**
 
 - [ ] Publicar com `--https` ou manter acessível apenas por VPN/rede de gestão.
-- [ ] Liberar no firewall só o necessário: servidor → alvos em 5985/5986 (WinRM) e 22 (SSH).
+- [ ] Liberar no firewall só o necessário: servidor → alvos em 5985/5986 (WinRM) e 22 (SSH). O `deploy.sh` abre apenas a porta de entrada da interface.
 - [ ] Usar uma conta de serviço dedicada para execução, com privilégio mínimo — de preferência via **LAPS**/tiering, nunca Domain Admin.
 - [ ] Preferir **WinRM HTTPS (5986)** ou Kerberos; evitar Basic.
 - [ ] Ativar `RUNNER_SSH_STRICT_HOST_KEYS=true` com `known_hosts` montado.

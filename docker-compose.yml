@@ -27,7 +27,7 @@ services:
       - "${RUNNER_BIND:-0.0.0.0}:${RUNNER_PORT:-8080}:8080"
     volumes:
       - runner-data:/data
-      - ./templates:/app/templates:ro
+      - ./templates:/app/templates:ro,z
     tmpfs:
       - /tmp:size=256m,mode=1777
       - /home/runner:size=128m,uid=10001,gid=10001
@@ -48,7 +48,7 @@ services:
     environment:
       DOMAIN: ${RUNNER_DOMAIN:-localhost}
     volumes:
-      - ./deploy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - ./deploy/Caddyfile:/etc/caddy/Caddyfile:ro,z
       - caddy-data:/data
       - caddy-config:/config
     networks: [runner-net]
