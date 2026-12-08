@@ -1,0 +1,64 @@
+# =============================================================================
+#  Venosan Remote Runner — use ./deploy.sh (gera .env, credenciais e sobe tudo)
+# =============================================================================
+name: venosan-runner
+
+x-hardening: &hardening
+  read_only: true
+  security_opt: ["no-new-privileges:true"]
+  cap_drop: ["ALL"]
+  restart: unless-stopped
+  logging:
+    driver: json-file
+    options: { max-size: "10m", max-file: "5" }
+
+services:
+  runner:
+    <<: *hardening
+    build:
+      context: .
+      args:
+        BASE_IMAGE: ${BASE_IMAGE:-python:3.12-slim-bookworm}
+        WITH_KERBEROS: ${WITH_KERBEROS:-false}
+    image: venosan/remote-runner:${RUNNER_VERSION:-2.1.0}
+    container_name: venosan-runner
+    env_file: .env
+    ports:
+      - "${RUNNER_BIND:-0.0.0.0}:${RUNNER_PORT:-8080}:8080"
+    volumes:
+      - runner-data:/data
+      - ./templates:/app/templates:ro
+    tmpfs:
+      - /tmp:size=256m,mode=1777
+      - /home/runner:size=128m,uid=10001,gid=10001
+    deploy:
+      resources:
+        limits: { cpus: "2", memory: 1g }
+    networks: [runner-net]
+
+  caddy:
+    <<: *hardening
+    image: caddy:2-alpine
+    profiles: ["https"]
+    container_name: venosan-runner-proxy
+    depends_on:
+      runner: { condition: service_healthy }
+    cap_add: ["NET_BIND_SERVICE"]
+    ports: ["80:80", "443:443"]
+    environment:
+      DOMAIN: ${RUNNER_DOMAIN:-localhost}
+    volumes:
+      - ./deploy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data
+      - caddy-config:/config
+    networks: [runner-net]
+
+networks:
+  runner-net:
+    name: venosan-runner-net
+
+volumes:
+  runner-data:
+    name: venosan-runner-data
+  caddy-data:
+  caddy-config:

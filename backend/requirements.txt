@@ -1,0 +1,5 @@
+fastapi==0.115.*
+uvicorn[standard]==0.32.*
+pywinrm[credssp]==0.5.*
+asyncssh==2.*
+shellcheck-py==0.10.*

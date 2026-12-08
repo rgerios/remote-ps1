@@ -1,0 +1,76 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Venosan · Remote Runner</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%23E50019'/%3E%3Cpath d='M8 9l8 15 8-15' stroke='white' stroke-width='3.4' fill='none' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E">
+  <link rel="stylesheet" href="/assets/vendor/codemirror/codemirror.css">
+  <link rel="stylesheet" href="/assets/app.css">
+</head>
+<body>
+
+<!-- ============================ LOGIN ============================ -->
+<section id="login" class="login hidden">
+  <div class="login-art">
+    <div class="brand" data-brand="light"></div>
+    <div>
+      <h1>Automação de infraestrutura com <em>precisão suíça</em>.</h1>
+      <p>Execute PowerShell e Shell em dezenas de servidores e estações ao mesmo tempo, acompanhando cada linha de log em tempo real.</p>
+      <div class="stripes">
+        <span style="background:#E50019"></span><span style="background:#6FAB72"></span><span style="background:#97BE8E"></span><span style="background:#EDD29E"></span><span style="background:#B2B8C0"></span>
+      </div>
+    </div>
+    <div class="muted" style="color:#8C92AE;font-size:13px">TI Venosan Brasil · Abreu e Lima/PE</div>
+  </div>
+  <div class="login-form">
+    <form class="login-card" id="loginForm" autocomplete="on">
+      <div class="brand" data-brand="dark"></div>
+      <h2>Acesso restrito</h2>
+      <p class="muted" style="margin:0">Entre com a credencial do operador de TI.</p>
+      <div class="field"><label for="lu">Usuário</label><input class="input" id="lu" name="username" autocomplete="username" required></div>
+      <div class="field"><label for="lp">Senha</label><input class="input" id="lp" name="password" type="password" autocomplete="current-password" required></div>
+      <div id="loginErr" class="chip bad hidden" style="margin-top:14px;display:block;font-family:var(--font)"></div>
+      <button class="btn btn-primary btn-lg btn-block" style="margin-top:22px">Entrar</button>
+    </form>
+  </div>
+</section>
+
+<!-- ============================ APP ============================ -->
+<section id="app" class="app hidden">
+  <aside class="sidebar">
+    <div class="brand" data-brand="dark"></div>
+    <nav class="nav" id="nav">
+      <div class="nav-label">Operação</div>
+      <a href="#/painel" data-r="painel"><svg viewBox="0 0 24 24" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="9" rx="1.5"/><rect x="14" y="3" width="7" height="5" rx="1.5"/><rect x="14" y="12" width="7" height="9" rx="1.5"/><rect x="3" y="16" width="7" height="5" rx="1.5"/></svg>Painel</a>
+      <a href="#/executar" data-r="executar"><svg viewBox="0 0 24 24" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/></svg>Nova execução</a>
+      <a href="#/historico" data-r="historico"><svg viewBox="0 0 24 24" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><polyline points="3 3 3 8 8 8"/><polyline points="12 7 12 12 15 14"/></svg>Execuções<span class="badge-live hidden" id="liveBadge">0</span></a>
+      <div class="nav-label">Recursos</div>
+      <a href="#/biblioteca" data-r="biblioteca"><svg viewBox="0 0 24 24" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20V3H6.5A2.5 2.5 0 0 0 4 5.5z"/><path d="M4 19.5A2.5 2.5 0 0 0 6.5 22H20v-5"/></svg>Biblioteca de scripts</a>
+      <a href="#/rede" data-r="rede"><svg viewBox="0 0 24 24" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="2" width="6" height="6" rx="1"/><rect x="2" y="16" width="6" height="6" rx="1"/><rect x="16" y="16" width="6" height="6" rx="1"/><path d="M5 16v-3h14v3M12 8v5"/></svg>Teste de conectividade</a>
+    </nav>
+    <div class="sidebar-foot">
+      <div class="user"><div class="avatar" id="avatar">A</div><div><b id="userName">admin</b><div class="muted" style="font-size:12px" id="appVersion"></div></div></div>
+      <button class="btn btn-sm btn-block" style="margin-top:12px" id="logoutBtn">Sair</button>
+    </div>
+  </aside>
+  <main class="main">
+    <header class="topbar">
+      <div><div class="crumb" id="crumb">Venosan · TI</div><h1 id="title">Painel</h1></div>
+      <div class="spacer"></div>
+      <span class="server-pill"><span class="dot" id="srvDot"></span><span id="srvTxt">Servidor online</span></span>
+    </header>
+    <div class="view" id="view"></div>
+  </main>
+</section>
+
+<div class="toasts" id="toasts"></div>
+
+<script src="/assets/vendor/chart.umd.min.js"></script>
+<script src="/assets/vendor/codemirror/codemirror.js"></script>
+<script src="/assets/vendor/codemirror/active-line.js"></script>
+<script src="/assets/vendor/codemirror/mode/powershell.js"></script>
+<script src="/assets/vendor/codemirror/mode/shell.js"></script>
+<script src="/assets/app.js"></script>
+</body>
+</html>

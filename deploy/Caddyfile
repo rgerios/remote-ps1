@@ -1,0 +1,8 @@
+{$DOMAIN} {
+    encode gzip
+    reverse_proxy runner:8080
+    header {
+        Strict-Transport-Security "max-age=31536000; includeSubDomains"
+        -Server
+    }
+}
